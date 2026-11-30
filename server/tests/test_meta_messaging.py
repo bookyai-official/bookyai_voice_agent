@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, Mock, patch
 import httpx
 from cryptography.fernet import Fernet
 from fastapi import FastAPI
-from sqlalchemy import select, func, update
+from sqlalchemy import select, func, update, text
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
 from api.routes import meta as ingress
@@ -46,8 +46,11 @@ class MetaRuntimeTests(unittest.IsolatedAsyncioTestCase):
                 Chat.__table__,Message.__table__,AIAgent.__table__,SubscriptionPlan.__table__,Subscription.__table__,UsageTracker.__table__,CreditBalance.__table__]
         async with self.engine.begin() as db:
             for table in tables: await db.run_sync(table.create)
+            # Billing scope resolves the workspace before reserving message usage.
+            await db.execute(text("CREATE TABLE business_business (id VARCHAR(100) PRIMARY KEY, billing_parent_id VARCHAR(100), is_active BOOLEAN, created_at TIMESTAMP)"))
+            await db.execute(text("INSERT INTO business_business (id, is_active, created_at) VALUES ('workspace', 1, CURRENT_TIMESTAMP)"))
         self.patches=[patch.object(ingress,'AsyncSessionLocal',self.factory),patch.object(worker,'AsyncSessionLocal',self.factory),
-                      patch.object(ingress,'settings',SETTINGS),patch.object(worker,'settings',SETTINGS),patch.object(meta_security,'settings',SETTINGS),patch.object(meta_graph,'settings',SETTINGS)]
+                      patch.object(ingress,'settings',SETTINGS),patch.object(worker,'settings',SETTINGS),patch.object(meta_security,'settings',SETTINGS),patch.object(meta_graph,'settings',SETTINGS),patch.object(worker,'get_contact_profile',AsyncMock(return_value={}))]
         for item in self.patches:item.start()
         self.app=FastAPI();self.app.include_router(ingress.router,prefix='/api');self.app.include_router(compatibility.router,prefix='/api')
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=self.app),base_url='https://runtime.example')
@@ -97,6 +100,37 @@ class MetaRuntimeTests(unittest.IsolatedAsyncioTestCase):
         finally:
             for p in reversed(patches):p.stop()
         return mocks
+
+    async def test_instagram_profile_is_cached_and_reused(self):
+        claimed = await self.accept_claim()
+        await worker.prepare_inbound(claimed[0], claimed[1])
+        profile = AsyncMock(return_value={'profile_name': 'Example Customer', 'profile_username': 'example.customer'})
+        with patch.object(worker, 'get_contact_profile', profile):
+            await worker.refresh_contact_profile(claimed[0], claimed[1])
+            await worker.refresh_contact_profile(claimed[0], claimed[1])
+        profile.assert_awaited_once_with('instagram', '999', 'ig-token')
+        chat = (await self.rows(Chat))[0]
+        self.assertEqual(chat.profile_username, 'example.customer')
+        self.assertEqual(chat.profile_name, 'Example Customer')
+
+    async def test_disconnected_profile_result_is_not_saved(self):
+        claimed = await self.accept_claim()
+        await worker.prepare_inbound(claimed[0], claimed[1])
+        async def disconnect(*args):
+            async with self.factory.begin() as db:
+                await db.execute(update(InstagramIntegration).values(status='disconnected'))
+            return {'profile_username': 'discarded'}
+        with patch.object(worker, 'get_contact_profile', AsyncMock(side_effect=disconnect)):
+            await worker.refresh_contact_profile(claimed[0], claimed[1])
+        self.assertEqual((await self.rows(Chat))[0].profile_username, '')
+
+    async def test_whatsapp_profile_name_updates_existing_chat(self):
+        import services.chat_service as service
+        with patch.object(service, 'AsyncSessionLocal', self.factory):
+            chat = await service.get_or_create_chat('workspace', wa_id='15555550123', profile_name='First Name')
+            updated = await service.get_or_create_chat('workspace', wa_id='15555550123', profile_name='Updated Name')
+        self.assertEqual(chat.id, updated.id)
+        self.assertEqual(updated.profile_name, 'Updated Name')
 
     async def test_verified_handshake_no_weak_default(self):
         response=await self.client.get('/api/instagram/webhook',params={'hub.mode':'subscribe','hub.verify_token':'v'*40,'hub.challenge':'challenge'})
@@ -294,3 +328,30 @@ class MetaSendTests(unittest.IsolatedAsyncioTestCase):
     async def test_auth_error_requires_reconnect(self):
         result,_=await self.outcome(httpx.Response(400,json={'error':{'code':190}}))
         self.assertEqual(result.status,'reauth')
+
+
+class ContactProfileLookupTests(unittest.IsolatedAsyncioTestCase):
+    async def profile(self, response=None, error=None):
+        client = AsyncMock()
+        client.get.return_value = response
+        client.get.side_effect = error
+        context = Mock()
+        context.__aenter__ = AsyncMock(return_value=client)
+        context.__aexit__ = AsyncMock(return_value=False)
+        with patch.object(meta_graph, 'settings', SETTINGS), patch.object(meta_graph.httpx, 'AsyncClient', return_value=context):
+            result = await meta_graph.get_contact_profile('instagram', '999', 'secret')
+        return result, client
+
+    async def test_username_fields_and_bearer_token(self):
+        profile, client = await self.profile(httpx.Response(200, json={'name':' Customer ', 'username':'@customer'}))
+        self.assertEqual(profile, {'profile_name':'Customer', 'profile_username':'customer'})
+        self.assertEqual(client.get.call_args.args[0], 'https://graph.facebook.com/v27.0/999')
+        self.assertEqual(client.get.call_args.kwargs['params'], {'fields':'name,username'})
+        self.assertEqual(client.get.call_args.kwargs['headers'], {'Authorization':'Bearer secret'})
+
+    async def test_profile_failures_do_not_block_messages(self):
+        for response, error in [(httpx.Response(403, json={'error':{}}), None),
+                                (httpx.Response(200, text='invalid'), None),
+                                (None, httpx.ReadTimeout('unavailable'))]:
+            profile, _ = await self.profile(response, error)
+            self.assertEqual(profile, {})

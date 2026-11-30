@@ -20,7 +20,7 @@ import models.call
 import models.tool
 from models.conversation import Chat, Message
 from models.meta import CHANNEL_MODELS, MetaConversationLease, MetaWebhookEvent as Event, now
-from services.meta_graph import send_message
+from services.meta_graph import get_contact_profile, send_message
 from services.meta_security import MetaSecurityError, decrypt, encrypt, utc
 
 
@@ -196,6 +196,32 @@ async def prepare_inbound(event_id, owner):
             return event
 
 
+async def refresh_contact_profile(event_id, owner):
+    # Fetch outside a database transaction; recheck the account revision on save.
+    async with AsyncSessionLocal() as db:
+        async with db.begin():
+            event = await owned(db, event_id, owner)
+            record = await connection(db, event)
+            chat = await db.get(Chat, event.chat_id) if event.chat_id else None
+            if not record or not chat or (chat.profile_username if event.channel == 'instagram' else chat.profile_name):
+                return
+            channel, sender_id, chat_id = event.channel, event.sender_id, chat.id
+            token = decrypt(record.encrypted_token)
+    profile = await get_contact_profile(channel, sender_id, token)
+    values = {field: value for field, value in profile.items() if value}
+    if not values:
+        return
+    async with AsyncSessionLocal() as db:
+        async with db.begin():
+            event = await owned(db, event_id, owner)
+            if not await connection(db, event):
+                return
+            await db.execute(update(Chat).where(
+                Chat.id == chat_id, Chat.business_id == event.business_id,
+                Chat.meta_app_id == event.app_id, Chat.meta_account_id == event.account_id,
+            ).values(**values))
+
+
 def response_window_open(event):
     payload = json.loads(decrypt(event.encrypted_payload))
     received = utc(event.created_at)
@@ -289,6 +315,7 @@ async def process(event_id, owner):
     if not response_window_open(event):
         await finish(event_id, owner, 'completed', 'messaging_window_expired')
         return
+    await refresh_contact_profile(event_id, owner)
     if not event.encrypted_reply:
         payload = json.loads(decrypt(event.encrypted_payload))
         user_text = payload.get('text') or ''

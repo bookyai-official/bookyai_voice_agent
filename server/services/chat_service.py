@@ -27,6 +27,8 @@ async def get_or_create_chat(
     meta_app_id: str = '',
     meta_account_id: str = '',
     meta_identity_kind: str = '',
+    profile_name: str = '',
+    profile_username: str = '',
 ) -> Chat:
     """
     Find an existing Chat or create a new one.
@@ -68,6 +70,16 @@ async def get_or_create_chat(
         chat = result.scalar_one_or_none()
 
         if chat:
+            changed = False
+            for field, value in (('profile_name', profile_name), ('profile_username', profile_username)):
+                if isinstance(value, str) and value.strip():
+                    normalized = value.strip().lstrip('@') if field == 'profile_username' else value.strip()
+                    if normalized and normalized[:255] != getattr(chat, field):
+                        setattr(chat, field, normalized[:255])
+                        changed = True
+            if changed:
+                await db.commit()
+                await db.refresh(chat)
             return chat
 
         # Create new chat
@@ -78,6 +90,8 @@ async def get_or_create_chat(
             fb_psid=fb_psid,
             ig_sid=ig_sid,
             wa_id=wa_id,
+            profile_name=profile_name.strip()[:255] if isinstance(profile_name, str) else '',
+            profile_username=profile_username.strip().lstrip('@')[:255] if isinstance(profile_username, str) else '',
             meta_app_id=meta_app_id, meta_account_id=meta_account_id, meta_identity_kind=meta_identity_kind,
         )
         db.add(chat)

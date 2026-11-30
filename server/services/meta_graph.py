@@ -51,3 +51,28 @@ async def send_message(channel, account_id, token, recipient_id, text):
     if response.status_code >= 500:
         return SendOutcome('uncertain', code='provider_send_error')
     return SendOutcome('failed', code=code)
+
+
+async def get_contact_profile(channel, sender_id, token):
+    """Best-effort profile lookup after an inbound DM; never prevents delivery."""
+    if (channel not in ('messenger', 'instagram') or not str(sender_id).isascii()
+            or not str(sender_id).isdecimal() or not token
+            or not re.fullmatch(r'v\d+\.\d+', settings.META_GRAPH_API_VERSION)):
+        return {}
+    fields = 'name,username' if channel == 'instagram' else 'first_name,last_name'
+    url = f'https://graph.facebook.com/{settings.META_GRAPH_API_VERSION}/{sender_id}'
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(5, connect=2), follow_redirects=False) as client:
+            response = await client.get(url, headers={'Authorization': f'Bearer {token}'}, params={'fields': fields})
+        if not response.is_success:
+            return {}
+        data = response.json()
+    except (httpx.HTTPError, ValueError):
+        return {}
+    if not isinstance(data, dict) or data.get('error'):
+        return {}
+    def clean(value):
+        return value.strip()[:255] if isinstance(value, str) else ''
+    name = clean(data.get('name')) if channel == 'instagram' else ' '.join(
+        part for part in (clean(data.get('first_name')), clean(data.get('last_name'))) if part)[:255]
+    return {'profile_name': name, 'profile_username': clean(data.get('username')).lstrip('@')}

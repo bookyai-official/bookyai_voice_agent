@@ -34,6 +34,8 @@ class Chat(Base):
     meta_account_id = Column(String(255), nullable=False, default='')
     meta_identity_kind = Column(String(24), nullable=False, default='')
     wa_id = Column(String(100), nullable=True, index=True)
+    profile_name = Column(String(255), nullable=False, default='', server_default='')
+    profile_username = Column(String(255), nullable=False, default='', server_default='')
 
     messages = relationship("Message", back_populates="chat", cascade="all, delete-orphan", order_by="Message.created_at")
 
