@@ -22,6 +22,7 @@ Usage:
 """
 
 import logging
+import hashlib
 from typing import Dict, Tuple
 
 from langchain_core.embeddings import Embeddings
@@ -29,6 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
 from models.system import SystemSetting
+from services.ai_credentials import require_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -72,8 +74,8 @@ class EmbeddingProvider:
     calls within the same process do not re-instantiate the client.
     """
 
-    # Class-level cache:  (provider, model_name) → Embeddings instance
-    _cache: Dict[Tuple[str, str], Embeddings] = {}
+    # One client per provider/model, replaced when its DB credential fingerprint changes.
+    _cache: Dict[Tuple[str, str], Tuple[str, Embeddings]] = {}
 
     @classmethod
     async def get_embedder(cls, db: AsyncSession, business_id=None) -> Embeddings:
@@ -124,17 +126,21 @@ class EmbeddingProvider:
                 f"Supported: {', '.join(SUPPORTED_PROVIDERS)}"
             )
 
-        # 3. Return cached instance if available
+        # Validate before checking the cache: deleting a DB key must disable it,
+        # and rotating one must never reuse a client with the previous key.
+        api_key = require_api_key(api_key, provider)
+        fingerprint = hashlib.sha256(api_key.encode()).hexdigest()
         cache_key = (provider, model_name)
-        if cache_key in cls._cache:
+        cached = cls._cache.get(cache_key)
+        if cached and cached[0] == fingerprint:
             logger.debug("Embedding cache hit: provider=%s model=%s", provider, model_name)
-            return cls._cache[cache_key]
+            return cached[1]
 
         # 4. Instantiate the correct LangChain embeddings class
         embedder = cls._create_embedder(provider, model_name, api_key)
 
         # 5. Cache and return
-        cls._cache[cache_key] = embedder
+        cls._cache[cache_key] = (fingerprint, embedder)
         logger.info(
             "Created embedding instance: provider=%s model=%s dimensions=%d",
             provider, model_name, UNIFIED_EMBEDDING_DIMENSION,
@@ -172,16 +178,14 @@ class EmbeddingProvider:
                 "model": model_name,
                 "dimensions": UNIFIED_EMBEDDING_DIMENSION,  # Matryoshka truncation
             }
-            if api_key:
-                kwargs["openai_api_key"] = api_key
+            kwargs["openai_api_key"] = require_api_key(api_key, 'openai')
             return OpenAIEmbeddings(**kwargs)
 
         if provider == "gemini":
             from langchain_google_genai import GoogleGenerativeAIEmbeddings
 
             kwargs = {"model": model_name}
-            if api_key:
-                kwargs["google_api_key"] = api_key
+            kwargs["google_api_key"] = require_api_key(api_key, 'gemini')
             return GoogleGenerativeAIEmbeddings(**kwargs)
 
         # Should be unreachable — validated in get_embedder

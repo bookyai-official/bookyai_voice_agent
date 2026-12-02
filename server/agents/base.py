@@ -36,7 +36,7 @@ class BaseAgent:
     def __init__(
         self,
         model_name: str,
-        openai_api_key: str,
+        openai_api_key: Optional[str],
         system_prompt: str,
         tools: List[BaseTool],
         channel: str = "text",

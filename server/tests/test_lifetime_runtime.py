@@ -69,7 +69,7 @@ class LifetimeRuntimeTests(unittest.IsolatedAsyncioTestCase):
     async def test_embeddings_are_never_cached_across_businesses_or_key_rotation(self):
         first = {**POLICY, 'model': 'text-embedding-3-large'}
         second = {**first, 'api_key': 'different-customer-key'}
-        with patch.object(LifetimeRuntime, 'context', AsyncMock(side_effect=[first, second])), patch.object(LifetimeRuntime, 'reserve', AsyncMock()), patch.object(LifetimeRuntime, 'settle', AsyncMock()), patch.object(EmbeddingProvider, '_create_embedder', Mock(side_effect=[object(), object()])) as create:
+        with patch.object(LifetimeRuntime, 'context', AsyncMock(side_effect=[first, second])), patch.object(LifetimeRuntime, 'reserve_context', AsyncMock(side_effect=[first, second])), patch.object(LifetimeRuntime, 'settle', AsyncMock()), patch.object(EmbeddingProvider, '_create_embedder', Mock(side_effect=[object(), object()])) as create:
             a = await EmbeddingProvider.get_embedder(None, 'business-one')
             b = await EmbeddingProvider.get_embedder(None, 'business-two')
         self.assertIsNot(a, b)
@@ -82,7 +82,7 @@ class LifetimeRuntimeTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_chat_reserves_before_provider_execution(self):
         agent = SimpleNamespace(runtime_policy=POLICY, business_id='business', ask=AsyncMock(return_value='Hello'))
-        with patch('services.langchain_service.AgentFactory.create_sms_agent', AsyncMock(return_value=agent)), patch('services.langchain_service._load_history_from_db', AsyncMock(return_value=[])), patch('services.langchain_service.save_message', AsyncMock()), patch.object(LifetimeRuntime, 'context', AsyncMock(return_value=POLICY)), patch.object(LifetimeRuntime, 'reserve', AsyncMock(side_effect=RuntimeDenied('No allowance'))), patch.object(LifetimeRuntime, 'settle', AsyncMock()):
+        with patch('services.langchain_service.AgentFactory.create_sms_agent', AsyncMock(return_value=agent)), patch('services.langchain_service._load_history_from_db', AsyncMock(return_value=[])), patch('services.langchain_service.save_message', AsyncMock()), patch.object(LifetimeRuntime, 'context', AsyncMock(return_value=POLICY)), patch.object(LifetimeRuntime, 'reserve_context', AsyncMock(side_effect=RuntimeDenied('No allowance'))), patch.object(LifetimeRuntime, 'settle', AsyncMock()):
             with self.assertRaises(RuntimeDenied):
                 await get_chat_response(1, 2, 'Hello')
         agent.ask.assert_not_called()

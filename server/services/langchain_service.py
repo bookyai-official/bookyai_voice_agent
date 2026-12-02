@@ -1,7 +1,6 @@
 import logging
 from typing import List, Any, Optional
 from sqlalchemy.future import select
-from core.config import settings
 from core.database import AsyncSessionLocal
 from agents.factory import AgentFactory
 from models.conversation import Message
@@ -51,14 +50,12 @@ async def get_chat_response(
     logger.debug('Creating agent id=%s channel=%s', agent_id, channel)
     if channel == "voice":
         agent = await AgentFactory.create_voice_agent(
-            agent_id=agent_id,
-            openai_api_key=settings.OPENAI_API_KEY
+            agent_id=agent_id
         )
     else:
         # Default to SMS/Text Agent
         agent = await AgentFactory.create_sms_agent(
-            agent_id=agent_id,
-            openai_api_key=settings.OPENAI_API_KEY
+            agent_id=agent_id
         )
     
     policy = await LifetimeRuntime.context(agent.business_id, purpose='text', feature=feature) if agent.runtime_policy else None
@@ -73,7 +70,7 @@ async def get_chat_response(
         # consumed the last included unit after the initial context lookup.
         bound_policy = {**policy, **reserved}
         factory = AgentFactory.create_voice_agent if channel == 'voice' else AgentFactory.create_sms_agent
-        agent = await factory(agent_id=agent_id, openai_api_key=reserved['api_key'], runtime_policy=bound_policy)
+        agent = await factory(agent_id=agent_id, runtime_policy=bound_policy)
         # Charge before execution. Ambiguous failures must not create free unlimited provider retries.
         await LifetimeRuntime.settle(agent.business_id, operation, 1)
 

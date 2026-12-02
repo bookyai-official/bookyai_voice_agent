@@ -106,7 +106,7 @@ class ExternalExecutorTests(unittest.IsolatedAsyncioTestCase):
 
 class SummaryTests(unittest.IsolatedAsyncioTestCase):
     async def summarize(self, message=None, initialization_error=None):
-        settings = SimpleNamespace(ai_model=lambda purpose: 'test-model', gemini_api_key=None,
+        settings = SimpleNamespace(ai_model=lambda purpose: 'test-model', openai_api_key='db-test-key', gemini_api_key=None,
                                    grok_api_key=None, deepseek_api_key=None)
         db = AsyncMock()
         db.execute.return_value = Mock(scalar_one_or_none=Mock(return_value=settings))

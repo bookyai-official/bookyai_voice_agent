@@ -10,7 +10,6 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from core.database import AsyncSessionLocal
-from core.config import settings
 from models.agent import AIAgent
 from models.call import CallRecord
 from models.system import SystemSetting
@@ -58,7 +57,6 @@ async def twilio_media_stream(
     try:
         voice_agent = await AgentFactory.create_voice_agent(
             agent_id=agent_id,
-            openai_api_key=settings.OPENAI_API_KEY,
             realtime_only=True,
         )
         realtime_client = create_realtime_client(agent=voice_agent, channel="twilio")
@@ -84,7 +82,7 @@ async def twilio_media_stream(
         lifetime_units = reserved['reserved_units']
         try:
             voice_agent = await AgentFactory.create_voice_agent(agent_id=agent_id,
-                openai_api_key=reserved['api_key'], realtime_only=True,
+                realtime_only=True,
                 runtime_policy={**voice_agent.runtime_policy, **reserved})
             realtime_client = create_realtime_client(agent=voice_agent, channel='twilio')
         except Exception:

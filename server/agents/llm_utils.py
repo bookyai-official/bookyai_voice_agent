@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 from langchain_openai import ChatOpenAI
-from core.config import settings
+from services.ai_credentials import AICredentialError, model_provider, require_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -11,14 +11,10 @@ def get_llm(model_name: str, temperature: float = 0.7, **kwargs) -> Any:
     Supported providers: OpenAI, Google (Gemini), DeepSeek, xAI (Grok).
     """
     
-    # Extract API keys from kwargs or settings
-    if kwargs.get('strict_credentials') and not kwargs.get('openai_api_key'):
-        raise ValueError('A resolved customer credential is required')
-    openai_key = kwargs.get("openai_api_key") if kwargs.get('strict_credentials') else (kwargs.get("openai_api_key") or settings.OPENAI_API_KEY)
-    gemini_key = kwargs.get("gemini_api_key")
-    grok_key = kwargs.get("grok_api_key")
-    deepseek_key = kwargs.get("deepseek_api_key")
-
+    provider = model_provider(model_name)
+    if kwargs.get('strict_credentials') and provider != 'openai':
+        raise AICredentialError('Lifetime AI currently supports OpenAI credentials only.')
+    key = require_api_key(kwargs.get(f'{provider}_api_key'), provider)
     model_lower = model_name.lower()
 
     # 1. Google Gemini
@@ -27,17 +23,17 @@ def get_llm(model_name: str, temperature: float = 0.7, **kwargs) -> Any:
             from langchain_google_genai import ChatGoogleGenerativeAI
             return ChatGoogleGenerativeAI(
                 model=model_name,
-                google_api_key=gemini_key,
+                google_api_key=key,
                 temperature=temperature
             )
         except ImportError:
-            logger.warning("langchain-google-genai not installed. Falling back to OpenAI if possible.")
+            raise AICredentialError("Gemini dependencies are unavailable. Install the voice server requirements.") from None
     
     # 2. DeepSeek (Using OpenAI compatible client)
     if "deepseek" in model_lower:
         return ChatOpenAI(
             model=model_name,
-            openai_api_key=deepseek_key or openai_key,
+            openai_api_key=key,
             base_url="https://api.deepseek.com",
             temperature=temperature
         )
@@ -46,7 +42,7 @@ def get_llm(model_name: str, temperature: float = 0.7, **kwargs) -> Any:
     if "grok" in model_lower:
         return ChatOpenAI(
             model=model_name,
-            openai_api_key=grok_key or openai_key,
+            openai_api_key=key,
             base_url="https://api.x.ai/v1",
             temperature=temperature
         )
@@ -58,7 +54,7 @@ def get_llm(model_name: str, temperature: float = 0.7, **kwargs) -> Any:
     return ChatOpenAI(
         model=model_name,
         temperature=None if reasoning_model else temperature,
-        openai_api_key=openai_key,
+        openai_api_key=key,
         use_responses_api=True,
         output_version="responses/v1",
         # History is managed by our database. Carry encrypted reasoning between

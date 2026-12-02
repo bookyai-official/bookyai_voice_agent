@@ -13,6 +13,7 @@ from agents.voice_agent import VoiceAgent
 from agents.tools import get_tools
 from rag.retriever import KnowledgeRetriever
 from services.lifetime_runtime import LifetimeRuntime
+from services.ai_credentials import AICredentialError, model_credentials, model_provider
 from services.realtime_voices import resolve_realtime_voice
 from services.realtime_provider import (
     RealtimeProviderError, get_realtime_client_class, get_realtime_provider,
@@ -28,7 +29,6 @@ class AgentFactory:
     @staticmethod
     async def create_sms_agent(
         agent_id: int, 
-        openai_api_key: str,
         twilio_client: Optional[Any] = None,
         call_sid: Optional[str] = None,
         runtime_policy: Optional[dict] = None,
@@ -48,13 +48,14 @@ class AgentFactory:
             if not agent_config:
                 raise ValueError(f"Agent {agent_id} not found.")
 
-            # 2. Fetch System Settings for Model Names
+            # 2. Fetch System Settings for model names and provider credentials.
             sys_result = await session.execute(select(SystemSetting).limit(1))
             sys_settings = sys_result.scalar_one_or_none() or SystemSetting()
             text_model = sys_settings.ai_model('text')
-            policy = runtime_policy or await LifetimeRuntime.context(agent_config.business_id, purpose='text')
+            policy = runtime_policy if runtime_policy is not None else await LifetimeRuntime.context(agent_config.business_id, purpose='text')
             if policy:
-                openai_api_key, text_model = policy['api_key'], policy['model']
+                text_model = policy['model']
+            credentials = model_credentials(text_model, sys_settings, policy)
 
             # 3. Get Tools
             tools = get_tools(agent_config, twilio_client, call_sid)
@@ -62,19 +63,15 @@ class AgentFactory:
             # 4. Instantiate SMSAgent with RAG retriever
             instance = SMSAgent(
                 model_name=text_model,
-                openai_api_key=openai_api_key,
                 system_prompt=agent_config.get_compiled_prompt(),
                 tools=tools,
                 temperature=agent_config.temperature or 0.7,
                 business_id=agent_config.business_id,
                 retriever=KnowledgeRetriever,
-                gemini_api_key=sys_settings.gemini_api_key if sys_settings else None,
-                grok_api_key=sys_settings.grok_api_key if sys_settings else None,
-                deepseek_api_key=sys_settings.deepseek_api_key if sys_settings else None,
-                strict_credentials=bool(policy), max_tokens=1024 if policy else None,
+                **credentials, max_tokens=1024 if policy else None,
             )
             instance.runtime_policy = policy
-            instance.resolved_api_key = openai_api_key
+            instance.resolved_api_key = credentials[f'{model_provider(text_model)}_api_key']
             return instance
 
     @staticmethod
@@ -90,21 +87,17 @@ class AgentFactory:
             business_id, purpose='realtime', feature='calling_agent'
         )
         realtime_model = policy['model'] if policy else sys_settings.ai_model('realtime')
-        provider = get_realtime_provider(realtime_model)
-        if provider == 'gemini':
-            if policy:
-                raise RealtimeProviderError(
-                    'Lifetime AI currently supports OpenAI credentials only. Select an OpenAI call model.'
-                )
-            if not sys_settings.gemini_api_key or not sys_settings.gemini_api_key.strip():
-                raise RealtimeProviderError('Configure the Gemini API key in System Settings.')
+        get_realtime_provider(realtime_model)
+        try:
+            model_credentials(realtime_model, sys_settings, policy)
+        except AICredentialError as exc:
+            raise RealtimeProviderError(str(exc)) from None
         get_realtime_client_class(realtime_model)
         return sys_settings, policy
 
     @staticmethod
     async def create_voice_agent(
         agent_id: int,
-        openai_api_key: str,
         twilio_client: Optional[Any] = None,
         call_sid: Optional[str] = None,
         realtime_only: bool = False,
@@ -131,7 +124,8 @@ class AgentFactory:
             )
             realtime_model = sys_settings.ai_model('realtime')
             if policy:
-                openai_api_key, realtime_model = policy['api_key'], policy['model']
+                realtime_model = policy['model']
+            credentials = model_credentials(realtime_model, sys_settings, policy)
 
             # 3. Get Tools
             tools = get_tools(agent_config, twilio_client, call_sid, client_timezone=client_timezone)
@@ -144,7 +138,6 @@ class AgentFactory:
             # 4. Instantiate VoiceAgent with RAG retriever
             instance = VoiceAgent(
                 model_name=realtime_model,
-                openai_api_key=openai_api_key,
                 system_prompt=prompt,
                 tools=tools,
                 temperature=agent_config.temperature or 0.8,
@@ -153,15 +146,9 @@ class AgentFactory:
                 silence_duration_ms=agent_config.silence_duration_ms or 1000,
                 business_id=agent_config.business_id,
                 retriever=KnowledgeRetriever,
-                gemini_api_key=sys_settings.gemini_api_key if sys_settings else None,
-                grok_api_key=sys_settings.grok_api_key if sys_settings else None,
-                deepseek_api_key=sys_settings.deepseek_api_key if sys_settings else None,
-                strict_credentials=bool(policy),
+                **credentials,
                 realtime_only=realtime_only,
             )
             instance.runtime_policy = policy
-            instance.resolved_api_key = (
-                sys_settings.gemini_api_key.strip()
-                if get_realtime_provider(realtime_model) == 'gemini' else openai_api_key
-            )
+            instance.resolved_api_key = credentials[f'{model_provider(realtime_model)}_api_key']
             return instance

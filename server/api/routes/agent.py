@@ -5,20 +5,25 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 from core.database import get_db
-from core.config import settings
 from models.agent import AIAgent
+from models.system import SystemSetting
+from services.ai_credentials import AICredentialError, require_api_key
 from schemas.agent import AIAgentCreate, AIAgentUpdate, AIAgentResponse
 from api.dependencies import verify_token
 
 router = APIRouter(prefix="/agents", tags=["Agents"])
 
 @router.get("/voice-preview/{voice}", dependencies=[Depends(verify_token)])
-async def get_voice_preview(voice: str):
+async def get_voice_preview(voice: str, db: AsyncSession = Depends(get_db)):
     """
     Generates a short audio preview using OpenAI TTS.
     """
-    if not settings.OPENAI_API_KEY:
-        raise HTTPException(status_code=500, detail="OpenAI API key not configured")
+    result = await db.execute(select(SystemSetting).limit(1))
+    system_setting = result.scalar_one_or_none()
+    try:
+        api_key = require_api_key(getattr(system_setting, 'openai_api_key', None), 'openai')
+    except AICredentialError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     
     # Fallback for voices not supported by the preview model
     # verse and ballad are Realtime-only for now
@@ -34,7 +39,7 @@ async def get_voice_preview(voice: str):
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 "https://api.openai.com/v1/audio/speech",
-                headers={"Authorization": f"Bearer {settings.OPENAI_API_KEY}"},
+                headers={"Authorization": f"Bearer {api_key}"},
                 json={
                     "model": "tts-1",
                     "voice": target_voice,
@@ -46,7 +51,7 @@ async def get_voice_preview(voice: str):
             
             return StreamingResponse(response.iter_bytes(), media_type="audio/mpeg")
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=502, detail="Voice preview unavailable. Check the OpenAI key in System Settings.") from None
 
 @router.post("/", response_model=AIAgentResponse, dependencies=[Depends(verify_token)])
 async def create_agent(agent: AIAgentCreate, db: AsyncSession = Depends(get_db)):

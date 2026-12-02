@@ -11,7 +11,6 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from core.database import AsyncSessionLocal
-from core.config import settings
 from models.agent import AIAgent
 from services.realtime_provider import RealtimeProviderError, create_realtime_client
 from agents.factory import AgentFactory
@@ -63,7 +62,6 @@ async def web_call_stream(websocket: WebSocket, agent_id: int):
     try:
         voice_agent = await AgentFactory.create_voice_agent(
             agent_id=agent_id,
-            openai_api_key=settings.OPENAI_API_KEY,
             realtime_only=True,
             client_timezone=client_timezone,
         )
@@ -88,7 +86,7 @@ async def web_call_stream(websocket: WebSocket, agent_id: int):
         lifetime_units = reserved['reserved_units']
         try:
             voice_agent = await AgentFactory.create_voice_agent(agent_id=agent_id,
-                openai_api_key=reserved['api_key'], realtime_only=True, client_timezone=client_timezone,
+                realtime_only=True, client_timezone=client_timezone,
                 runtime_policy={**voice_agent.runtime_policy, **reserved})
             realtime_client = create_realtime_client(agent=voice_agent, channel='browser')
         except Exception:

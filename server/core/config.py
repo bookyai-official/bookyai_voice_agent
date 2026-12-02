@@ -13,8 +13,7 @@ class Settings(BaseSettings):
     TWILIO_AUTH_TOKEN: Optional[str] = None
     TWILIO_PHONE_NUMBER: Optional[str] = None
 
-    # OpenAI Settings
-    OPENAI_API_KEY: Optional[str] = None
+    # Private billing bridge; model-provider keys are stored in SystemSetting.
     BOOKY_BILLING_BASE_URL: str = ''
     AI_RUNTIME_TOKEN: str = ''
 

@@ -21,10 +21,11 @@ class Subscription(Base):
     business_id = Column(String(100), index=True)
     plan_id = Column(Integer, ForeignKey("subscription_subscriptionplan.id"))
     status = Column(String(30))
-    current_period_start = Column(DateTime)
-    current_period_end = Column(DateTime)
-    trial_end = Column(DateTime, nullable=True)
-    ended_at = Column(DateTime, nullable=True)
+    # Django owns these tables and stores billing dates as TIMESTAMP WITH TIME ZONE.
+    current_period_start = Column(DateTime(timezone=True))
+    current_period_end = Column(DateTime(timezone=True))
+    trial_end = Column(DateTime(timezone=True), nullable=True)
+    ended_at = Column(DateTime(timezone=True), nullable=True)
     
     plan = relationship("SubscriptionPlan")
 
@@ -33,8 +34,8 @@ class UsageTracker(Base):
     
     id = Column(Integer, primary_key=True, index=True)
     subscription_id = Column(Integer, ForeignKey("subscription_subscription.id"))
-    period_start = Column(DateTime)
-    period_end = Column(DateTime)
+    period_start = Column(DateTime(timezone=True))
+    period_end = Column(DateTime(timezone=True))
     minutes_used = Column(Integer, default=0)
     sms_used = Column(Integer, default=0)
     byok_minutes_used = Column(Integer, default=0)

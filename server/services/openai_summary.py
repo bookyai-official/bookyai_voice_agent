@@ -5,10 +5,10 @@ from sqlalchemy.future import select
 from langchain_core.messages import SystemMessage, HumanMessage
 from agents.llm_utils import get_llm
 
-from core.config import settings
 from core.database import AsyncSessionLocal
 from models.system import SystemSetting
 from services.lifetime_runtime import LifetimeRuntime
+from services.ai_credentials import model_credentials
 from uuid import uuid4
 
 logger = logging.getLogger(__name__)
@@ -35,7 +35,7 @@ async def generate_call_summary(transcript: List[Dict[str, str]], business_id=No
 
         # 2. Fetch dynamic model configuration
         async with AsyncSessionLocal() as db_session:
-            system_setting = await db_session.execute(select(SystemSetting))
+            system_setting = await db_session.execute(select(SystemSetting).limit(1))
             system_setting = system_setting.scalar_one_or_none() or SystemSetting()
             current_model = system_setting.ai_model('summary')
 
@@ -49,11 +49,7 @@ async def generate_call_summary(transcript: List[Dict[str, str]], business_id=No
         chat_model = get_llm(
             model_name=policy['model'] if policy else current_model,
             temperature=0.5,
-            openai_api_key=policy['api_key'] if policy else settings.OPENAI_API_KEY,
-            strict_credentials=bool(policy),
-            gemini_api_key=system_setting.gemini_api_key if system_setting else None,
-            grok_api_key=system_setting.grok_api_key if system_setting else None,
-            deepseek_api_key=system_setting.deepseek_api_key if system_setting else None,
+            **model_credentials(policy['model'] if policy else current_model, system_setting, policy),
             max_tokens=300
         )
 
