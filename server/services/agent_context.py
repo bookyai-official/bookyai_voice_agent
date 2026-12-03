@@ -1,7 +1,17 @@
 """Fetch fresh business facts and niche instructions instead of saved catalog snapshots."""
 from types import SimpleNamespace
 from urllib.parse import urlsplit, urlunsplit
+import logging
 import httpx
+
+
+logger = logging.getLogger(__name__)
+
+
+class AgentContextUnavailable(RuntimeError):
+    """Live business facts could not be loaded; do not use stale catalog data."""
+
+    status_code = 503
 
 
 async def live_agent_context(agent):
@@ -12,12 +22,24 @@ async def live_agent_context(agent):
         return agent.get_compiled_prompt(), configs
     parsed = urlsplit(booking.url)
     url = urlunsplit((parsed.scheme, parsed.netloc, '/bookings/api/agent-context/', '', ''))
-    async with httpx.AsyncClient(timeout=10) as client:
-        response = await client.post(url, json={'business_id': str(agent.business_id), 'agent_id': agent.id})
-        response.raise_for_status()
-        body = response.json()
-    if body.get('status') != 'success' or not isinstance(body.get('system_prompt'), str):
-        raise ValueError('Business agent context is unavailable.')
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
+            response = await client.post(url, json={'business_id': str(agent.business_id), 'agent_id': agent.id})
+            response.raise_for_status()
+            body = response.json()
+        if (not isinstance(body, dict) or body.get('status') != 'success'
+                or not isinstance(body.get('system_prompt'), str)
+                or not isinstance(body.get('tools'), list)):
+            raise ValueError('Invalid business agent context response.')
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning(
+            'Live agent context failed: agent_id=%s host=%s path=%s error=%s status=%s',
+            agent.id, parsed.hostname, '/bookings/api/agent-context/', type(exc).__name__,
+            exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None,
+        )
+        raise AgentContextUnavailable(
+            'Business information is temporarily unavailable. Please try again shortly.'
+        ) from exc
     definitions = {tool['name']: tool for tool in body['tools']}
     current = []
     for tool in configs:

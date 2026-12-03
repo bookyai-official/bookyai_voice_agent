@@ -17,6 +17,7 @@ from models.agent import AIAgent
 from services.chat_service import get_or_create_chat, ChatServiceError
 from services.usage_service import UsageService
 from services.langchain_service import get_chat_response
+from services.agent_context import AgentContextUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -124,8 +125,10 @@ async def widget_chat(agent_id: int, payload: WidgetMessageRequest):
             user_message=payload.message.strip(),
             channel="text", client_timezone=payload.client_timezone
         )
+    except AgentContextUnavailable as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     except Exception as e:
-        logger.error("[WIDGET] LangChain error: %s", e)
+        logger.exception("[WIDGET] LangChain error: %s", e)
         raise HTTPException(status_code=502, detail="Error generating AI response.")
 
     return WidgetMessageResponse(

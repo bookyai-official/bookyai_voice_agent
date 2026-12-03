@@ -18,6 +18,7 @@ from models.agent import AIAgent
 from api.dependencies import verify_token
 from services.usage_service import UsageService
 from services.lifetime_runtime import RuntimeDenied
+from services.agent_context import AgentContextUnavailable
 from agents.base import BaseAgent
 from agents.tools import get_tools
 from langchain_core.messages import HumanMessage, AIMessage
@@ -92,7 +93,7 @@ async def agent_chat_test(
             "session_key": session_key
         }
 
-    except RuntimeDenied as exc:
+    except (RuntimeDenied, AgentContextUnavailable) as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from None
     except Exception as exc:
         logger.error("[TEST CHAT] LangChain error: %s", exc, exc_info=True)

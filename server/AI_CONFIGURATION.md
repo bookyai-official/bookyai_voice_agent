@@ -20,3 +20,18 @@ These do not enter the shared platform embedding cache or fall back to platform 
 Keep database, internal authentication, billing-bridge, Twilio, Meta, and Pinecone
 configuration in the server environment. These are separate from model-provider keys.
 No schema migration is required. Restart/redeploy the voice server to load this change.
+
+Widget chat also requires Django to handle concurrent requests. The embedded widget
+calls Django's chat relay, which waits for FastAPI. During that request, FastAPI
+calls Django's `/bookings/api/agent-context/` endpoint for current business facts;
+billing and booking tools also call Django. A single synchronous Gunicorn worker
+cannot serve those callbacks while it waits for the relay, causing a 10-second
+`httpx.ReadTimeout`. Agent Studio calls FastAPI directly and avoids that relay wait.
+
+The Django app's `start.sh` uses `--worker-class gthread`, with
+`WEB_CONCURRENCY=2` workers and `GUNICORN_THREADS=4` threads per worker by default.
+Redeploy Django to apply the startup change. If hosting overrides the startup
+command, apply these Gunicorn options there too. Size concurrency for peak widget
+traffic with spare capacity for callbacks. Increasing the context timeout alone
+does not resolve the circular wait. Context outages return HTTP 503 with a safe
+message, and logs include the agent ID, upstream host, and exception type.
