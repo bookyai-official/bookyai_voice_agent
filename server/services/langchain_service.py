@@ -7,6 +7,7 @@ from models.conversation import Message
 from services.chat_service import save_message
 from services.lifetime_runtime import LifetimeRuntime, RuntimeDenied
 from uuid import uuid4
+from agents.support import SUPPORT_CONTEXT, conversation_context
 
 logger = logging.getLogger(__name__)
 
@@ -85,15 +86,22 @@ async def get_chat_response(
         await agent.hydrate_history(thread_id, history)
 
     # 4. Save user message to DB (after loading history to avoid duplication)
+    message_id = current_message_id
     if persist_user_message:
-        await save_message(chat_id, "user", user_message)
+        saved_user = await save_message(chat_id, "user", user_message)
+        message_id = saved_user.id
     
     # 5. Execute Agent (LangChain) with DB History
-    response = await agent.ask(user_message, thread_id, additional_context, history=history)
+    token = SUPPORT_CONTEXT.set(conversation_context(chat_id, history, user_message, message_id))
+    try:
+        response = await agent.ask(user_message, thread_id, additional_context, history=history)
+    finally:
+        SUPPORT_CONTEXT.reset(token)
     
     # 6. Save assistant response to DB
     if persist_assistant_message:
-        await save_message(chat_id, "assistant", response)
+        await save_message(chat_id, "assistant", response,
+                           tool_calls=getattr(agent, "last_tool_exchanges", None))
     
     return response
 

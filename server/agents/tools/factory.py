@@ -11,11 +11,29 @@ from referencing import Registry
 from langchain_core.tools import StructuredTool
 from agents.tools.external import execute_external_api
 from agents.location import upgrade_location_schema
+from agents.support import SUPPORT_CONTEXT
+
+
+# Only these built-in endpoint/name pairs use the owning agent's business context.
+BUSINESS_TOOL_ENDPOINTS = {
+    'check_availability': '/bookings/api/availability',
+    'bookAppointment': '/bookings/api/create-booking',
+    'reschedule_booking': '/bookings/api/reschedule-booking',
+    'cancel_booking': '/bookings/api/cancel-booking',
+    'get_booking_info': '/bookings/api/get-booking',
+    'request_human_touch': '/bookings/api/request-human-touch',
+    'lookup_customer_context': '/bookings/api/lookup-context',
+    'get_job_info': '/bookings/api/get-job',
+    'get_quote_info': '/bookings/api/get-quote',
+    'create_ticket': '/bookings/api/create-ticket',
+    'get_service_location_options': '/bookings/api/service-location-options',
+}
 
 
 class ToolFactory:
     @staticmethod
-    def create_external_tool(tool_config: Any, operation_scope=None, client_timezone=None) -> StructuredTool:
+    def create_external_tool(tool_config: Any, operation_scope=None, client_timezone=None,
+                             business_id=None) -> StructuredTool:
         name = tool_config.name
         schema = deepcopy(tool_config.json_schema or {'type': 'object', 'properties': {}})
         endpoint = urlsplit(tool_config.url or '').path.rstrip('/')
@@ -28,6 +46,31 @@ class ToolFactory:
             fields.pop('customer_address', None)
         if schema.get('type', 'object') != 'object':
             raise ValueError('Tool input schema must describe an object.')
+        bound_business_id = None
+        if BUSINESS_TOOL_ENDPOINTS.get(name) == endpoint and business_id is not None:
+            bound_business_id = str(business_id).strip()
+            if not bound_business_id:
+                raise ValueError('Built-in tools require the owning agent business ID.')
+            # Saved schemas may predate runtime binding. The database context is
+            # authoritative even if a schema contains an obsolete enum or default.
+            schema.setdefault('properties', {})['business_id'] = {'type': 'string'}
+        is_support_tool = BUSINESS_TOOL_ENDPOINTS.get(name) == endpoint and name in (
+            'create_ticket', 'lookup_customer_context', 'request_human_touch')
+        is_ticket = is_support_tool and name == 'create_ticket'
+        if is_support_tool:
+            schema.setdefault('properties', {})['chat_id'] = {'type': 'string'}
+        if is_ticket:
+            schema['properties']['new_issue'] = {'type': 'boolean', 'description':
+                'True ONLY for a distinctly different customer problem with consent to a separate ticket. '
+                'Omit for the same issue, retries, additional details, corrections, or acknowledgments.'}
+        model_schema = deepcopy(schema)
+        if is_support_tool:
+            model_schema['properties'].pop('chat_id', None)
+            model_schema['required'] = [field for field in model_schema.get('required', []) if field != 'chat_id']
+        if bound_business_id is not None:
+            model_schema['properties'].pop('business_id', None)
+            model_schema['required'] = [field for field in model_schema.get('required', [])
+                                        if field != 'business_id']
         # An empty registry rejects remote references instead of fetching arbitrary URLs.
         validator_class = validator_for(schema)
         validator_class.check_schema(schema)
@@ -43,6 +86,19 @@ class ToolFactory:
             ZoneInfo(client_timezone)  # Reject malformed session metadata before creating tools.
 
         async def tool_wrapper(**kwargs) -> str:
+            context = SUPPORT_CONTEXT.get() if is_support_tool else None
+            if is_ticket and context and context.get('acknowledgment'):
+                return json.dumps({'status': 'error', 'code': 'no_new_issue',
+                    'message': 'The customer is acknowledging the previous reply. Reply briefly without creating another ticket.',
+                    'retryable': False})
+            if is_support_tool:
+                kwargs.pop('chat_id', None)
+                if context:
+                    kwargs['chat_id'] = context['chat_id']
+            if bound_business_id is not None:
+                # Apply before validation and retry-key generation. Never let a
+                # model-supplied ID select a different business or cause a 401.
+                kwargs['business_id'] = bound_business_id
             if client_timezone and timed_booking_tool:
                 kwargs['timezone'] = client_timezone
             errors = {}
@@ -61,6 +117,15 @@ class ToolFactory:
                     'message': 'Correct the identified fields before trying again.', 'errors': errors,
                     'retryable': False})
             key = None
+            if is_ticket:
+                new_issue = kwargs.pop('new_issue', False)
+                if context:
+                    key = context.get('turn_ticket_key') or (
+                        context['new_issue_key'] if new_issue else context['ticket_request_key'])
+                    context['turn_ticket_key'] = key
+                elif operation_scope:
+                    identity = [scope, 'support-ticket', kwargs.get('subject', '').strip().casefold() if new_issue else 'primary']
+                    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
             if is_booking:
                 # Stable across model retries, including changes to notes or optional fields.
                 identity = {field: str(kwargs.get(field) or '').strip()
@@ -68,13 +133,21 @@ class ToolFactory:
                 identity['start_time'] = identity['start_time'][:5]
                 identity['client_email'] = identity['client_email'].lower()
                 key = hashlib.sha256(json.dumps([scope, identity], sort_keys=True).encode()).hexdigest()
-            return await execute_external_api(
+            response = await execute_external_api(
                 url=tool_config.url, method=tool_config.method or 'POST',
                 timeout=tool_config.timeout_seconds or 5, payload=kwargs,
                 idempotency_key=key,
             )
+            if is_ticket and context:
+                try:
+                    result = json.loads(response)
+                    if result.get('status') == 'success' and (result.get('ticket') or {}).get('id'):
+                        context['ticket_request_key'] = result.get('request_key') or key
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            return response
 
         return StructuredTool.from_function(
             name=name, description=tool_config.description,
-            coroutine=tool_wrapper, args_schema=schema,
+            coroutine=tool_wrapper, args_schema=model_schema,
         )

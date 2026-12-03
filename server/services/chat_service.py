@@ -110,10 +110,10 @@ async def get_or_create_chat(
         )
         return chat
 
-async def save_message(chat_id: int, role: str, content: str) -> Message:
+async def save_message(chat_id: int, role: str, content: str, tool_calls=None) -> Message:
     """Save a message turn (user, assistant, tool_call, error) to the DB."""
     async with AsyncSessionLocal() as db:
-        msg = Message(chat_id=chat_id, role=role, content=content)
+        msg = Message(chat_id=chat_id, role=role, content=content, tool_calls=tool_calls or [])
         db.add(msg)
         await db.commit()
         await db.refresh(msg)

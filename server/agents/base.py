@@ -65,6 +65,10 @@ class BaseAgent:
         self.model_name = model_name
         self.business_id = business_id
         self._retriever = retriever
+        self.last_tool_exchanges = []
+        from agents.support import SUPPORT_RULES
+        if '### Support ticket continuity' not in system_prompt:
+            system_prompt += '\n\n' + SUPPORT_RULES
         if any(tool.name == 'get_service_location_options' for tool in tools):
             from agents.location import LOCATION_AGENT_RULES
             system_prompt += '\n\n' + LOCATION_AGENT_RULES
@@ -147,6 +151,12 @@ class BaseAgent:
         """
         Execute the agent loop with a user message and DB-provided history.
         """
+        from agents.support import (
+            collect_ticket_receipts, is_acknowledgment, last_reply_confirmed_ticket, ticket_receipts,
+        )
+        self.last_tool_exchanges = []
+        if is_acknowledgment(user_input) and last_reply_confirmed_ticket(history):
+            return "You're welcome. Let us know if you need anything else."
         # Inject context into the input if provided
         full_input = user_input
         if additional_context:
@@ -157,11 +167,17 @@ class BaseAgent:
         if history:
             if getattr(self, 'runtime_policy', None):
                 history = history[-10:]
-            from langchain_core.messages import HumanMessage, AIMessage
+            from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
+            import json
             for msg in history:
                 if msg.role == "user":
                     lc_history.append(HumanMessage(content=msg.content[:4000] if getattr(self, 'runtime_policy', None) else msg.content))
                 elif msg.role == "assistant":
+                    for receipt in ticket_receipts(msg):
+                        lc_history.append(AIMessage(content='', tool_calls=[{
+                            'id': receipt['id'], 'name': receipt['name'], 'args': receipt['args']}]))
+                        lc_history.append(ToolMessage(content=json.dumps(receipt['result']),
+                                                      tool_call_id=receipt['id']))
                     lc_history.append(AIMessage(content=msg.content[:4000] if getattr(self, 'runtime_policy', None) else msg.content))
 
         try:
@@ -176,6 +192,8 @@ class BaseAgent:
             
             # Execute agent
             result = await self.agent.ainvoke(input_data, config=config)
+            self.last_tool_exchanges = collect_ticket_receipts(
+                result.get('messages', [])[len(input_data['messages']):])
             
             # Extract text from the last message. Model content may be a list
             # of blocks; downstream channels and message storage expect a string.

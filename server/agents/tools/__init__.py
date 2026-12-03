@@ -47,7 +47,7 @@ def get_tools(
                 # Build dynamic external tool
                 ext_tool = ToolFactory.create_external_tool(
                     t_config, operation_scope=f'{business_id}:{call_sid}' if call_sid else None,
-                    client_timezone=client_timezone,
+                    client_timezone=client_timezone, business_id=business_id or '',
                 )
                 tools.append(ext_tool)
                 
@@ -68,5 +68,5 @@ def get_tools(
                 json_schema={'type': 'object', 'properties': {
                     'service_id': {'type': 'string'}, 'business_id': {'type': 'string'}},
                     'required': ['service_id', 'business_id']})
-            tools.append(ToolFactory.create_external_tool(config))
+            tools.append(ToolFactory.create_external_tool(config, business_id=business_id or ''))
     return tools
