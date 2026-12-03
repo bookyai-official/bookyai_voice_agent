@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from langchain_core.utils.function_calling import convert_to_openai_function
 
 from agents.tools import get_tools
+from agents.booking import BOOKING_CONTEXT
 from agents.tools.factory import BUSINESS_TOOL_ENDPOINTS, ToolFactory
 
 
@@ -33,8 +34,12 @@ class ToolBusinessContextTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('business_id', exposed['properties'])
                 self.assertNotIn('business_id', exposed.get('required', []))
                 with patch('agents.tools.factory.execute_external_api', AsyncMock(return_value='{}')) as execute:
-                    await tool.ainvoke({})
-                self.assertEqual(execute.call_args.kwargs['payload'], {'business_id': 'real-business'})
+                    output = json.loads(await tool.ainvoke({}))
+                if name == 'bookAppointment':
+                    self.assertEqual(output['code'], 'confirmation_required')
+                    execute.assert_not_called()
+                else:
+                    self.assertEqual(execute.call_args.kwargs['payload'], {'business_id': 'real-business'})
                 self.assertEqual(source.json_schema, before)
 
     async def test_wrong_missing_or_malformed_model_ids_cannot_override_the_agent(self):
@@ -77,9 +82,11 @@ class ToolBusinessContextTests(unittest.IsolatedAsyncioTestCase):
                                 tools=[config('bookAppointment'), config('lookup_customer_context'), config()])
         with patch('agents.tools.create_internal_tools', return_value=[]):
             tools = get_tools(agent, call_sid='call-one')
-        self.assertEqual(len(tools), 4)
+        self.assertEqual(len(tools), 5)
         with patch('agents.tools.factory.execute_external_api', AsyncMock(return_value='{}')) as execute:
             for tool in tools:
+                if tool.name == 'bookAppointment':
+                    continue
                 payload = {'service_id': 'demo'} if tool.name == 'get_service_location_options' else {}
                 await tool.ainvoke(payload)
         self.assertEqual(execute.await_count, 4)
@@ -89,9 +96,13 @@ class ToolBusinessContextTests(unittest.IsolatedAsyncioTestCase):
     async def test_booking_retry_key_uses_bound_business_even_if_model_changes_it(self):
         tool = ToolFactory.create_external_tool(config('bookAppointment'),
                                                 business_id='real-business', operation_scope='one-call')
-        with patch('agents.tools.factory.execute_external_api', AsyncMock(return_value='{}')) as execute:
-            await tool.ainvoke({'business_id': 'wrong-one'})
-            await tool.ainvoke({'business_id': 'wrong-two'})
+        token = BOOKING_CONTEXT.set({'quote': {'confirmation_token': 'signed-quote'}, 'confirmed': True})
+        try:
+            with patch('agents.tools.factory.execute_external_api', AsyncMock(return_value='{}')) as execute:
+                await tool.ainvoke({'business_id': 'wrong-one'})
+                await tool.ainvoke({'business_id': 'wrong-two'})
+        finally:
+            BOOKING_CONTEXT.reset(token)
         self.assertEqual(execute.call_args_list[0].kwargs['idempotency_key'],
                          execute.call_args_list[1].kwargs['idempotency_key'])
 

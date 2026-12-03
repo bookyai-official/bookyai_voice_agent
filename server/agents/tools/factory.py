@@ -12,12 +12,14 @@ from langchain_core.tools import StructuredTool
 from agents.tools.external import execute_external_api
 from agents.location import upgrade_location_schema
 from agents.support import SUPPORT_CONTEXT
+from agents.booking import BOOKING_CONTEXT
 
 
 # Only these built-in endpoint/name pairs use the owning agent's business context.
 BUSINESS_TOOL_ENDPOINTS = {
     'check_availability': '/bookings/api/availability',
     'bookAppointment': '/bookings/api/create-booking',
+    'prepare_booking_quote': '/bookings/api/prepare-booking-quote',
     'reschedule_booking': '/bookings/api/reschedule-booking',
     'cancel_booking': '/bookings/api/cancel-booking',
     'get_booking_info': '/bookings/api/get-booking',
@@ -37,7 +39,7 @@ class ToolFactory:
         name = tool_config.name
         schema = deepcopy(tool_config.json_schema or {'type': 'object', 'properties': {}})
         endpoint = urlsplit(tool_config.url or '').path.rstrip('/')
-        if name == 'bookAppointment' and endpoint == '/bookings/api/create-booking':
+        if name in ('bookAppointment', 'prepare_booking_quote') and endpoint in ('/bookings/api/create-booking', '/bookings/api/prepare-booking-quote'):
             schema = upgrade_location_schema(schema)
         elif name == 'check_availability' and endpoint == '/bookings/api/availability':
             fields = schema.setdefault('properties', {})
@@ -80,12 +82,36 @@ class ToolFactory:
                       urlsplit(tool_config.url or '').path.rstrip('/') == '/bookings/api/create-booking')
 
         timed_booking_tool = endpoint in (
-            '/bookings/api/create-booking', '/bookings/api/availability', '/bookings/api/reschedule-booking')
+            '/bookings/api/create-booking', '/bookings/api/prepare-booking-quote', '/bookings/api/availability', '/bookings/api/reschedule-booking')
         if client_timezone:
             from zoneinfo import ZoneInfo
             ZoneInfo(client_timezone)  # Reject malformed session metadata before creating tools.
 
+        if is_booking and bound_business_id is not None:
+            model_schema = {'type': 'object', 'properties': {}, 'additionalProperties': False}
+
         async def tool_wrapper(**kwargs) -> str:
+            booking_state = BOOKING_CONTEXT.get()
+            if is_booking and bound_business_id is not None:
+                if booking_state and booking_state.get('booked'):
+                    return json.dumps(booking_state['booked'])
+                if (not booking_state or not booking_state.get('quote') or not booking_state.get('confirmed')
+                        or booking_state.get('quote_prepared_this_turn')):
+                    return json.dumps({'status': 'error', 'code': 'confirmation_required',
+                        'message': 'Prepare a quote, show its complete confirmation text, and wait for a new customer message approving it.',
+                        'retryable': False})
+                token = booking_state['quote']['confirmation_token']
+                result = await execute_external_api(url=tool_config.url, method='POST',
+                    timeout=tool_config.timeout_seconds or 30,
+                    payload={'business_id': bound_business_id, 'agent_booking': True, 'confirmation_token': token},
+                    idempotency_key='agent-quote:' + hashlib.sha256(token.encode()).hexdigest())
+                try:
+                    body = json.loads(result)
+                    if body.get('status') == 'success' and body.get('booking_id'):
+                        booking_state['booked'] = body
+                except (ValueError, TypeError):
+                    pass
+                return result
             context = SUPPORT_CONTEXT.get() if is_support_tool else None
             if is_ticket and context and context.get('acknowledgment'):
                 return json.dumps({'status': 'error', 'code': 'no_new_issue',
@@ -144,6 +170,15 @@ class ToolFactory:
                     if result.get('status') == 'success' and (result.get('ticket') or {}).get('id'):
                         context['ticket_request_key'] = result.get('request_key') or key
                 except (ValueError, TypeError, AttributeError):
+                    pass
+            if name == 'prepare_booking_quote' and BUSINESS_TOOL_ENDPOINTS.get(name) == endpoint:
+                try:
+                    body = json.loads(response)
+                    if body.get('status') == 'success' and body.get('confirmation_token') and booking_state is not None:
+                        booking_state.update(quote=body, booked=None, confirmed=False, quote_prepared_this_turn=True,
+                                             prepared_at_turn=booking_state.get('user_turn'),
+                                             prepared_after_index=booking_state.get('transcript_length', 0) - 1)
+                except (ValueError, TypeError):
                     pass
             return response
 

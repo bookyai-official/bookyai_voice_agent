@@ -29,7 +29,8 @@ class SMSAgent(BaseAgent):
         # Post-processing: Ensure SMS length limits or formatting
         processed_text = response_text.strip()
         
-        if len(processed_text) > 1600: # Soft cap at 10 segments
+        has_quote = any(receipt.get('name') == 'prepare_booking_quote' for receipt in self.last_tool_exchanges)
+        if len(processed_text) > 1600 and not has_quote: # Never truncate an authoritative quote
             logger.warning(f"[SMS AGENT] Response is very long ({len(processed_text)} chars). Trimming.")
             processed_text = processed_text[:1597] + "..."
             

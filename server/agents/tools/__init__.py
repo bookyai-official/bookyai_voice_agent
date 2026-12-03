@@ -33,9 +33,18 @@ def get_tools(
     internal_tools = create_internal_tools(twilio_client, call_sid, business_id=business_id)
     tools.extend(internal_tools)
     
+    configs = list(getattr(agent_config, 'tools', None) or [])
+    booking_config = next((config for config in configs if config.name == 'bookAppointment' and
+        urlsplit(config.url or '').path.rstrip('/') == '/bookings/api/create-booking'), None)
+    if booking_config and not any(config.name == 'prepare_booking_quote' for config in configs):
+        parsed = urlsplit(booking_config.url)
+        configs.append(SimpleNamespace(name='prepare_booking_quote', tool_type='webhook',
+            description='Prepare the exact booking quote. Show its confirmation text and wait for customer approval before booking.',
+            url=urlunsplit((parsed.scheme, parsed.netloc, '/bookings/api/prepare-booking-quote/', '', '')),
+            method='POST', timeout_seconds=30, json_schema=booking_config.json_schema))
     # 2. Add External Tools from Database Config
-    if hasattr(agent_config, "tools") and agent_config.tools:
-        for t_config in agent_config.tools:
+    if configs:
+        for t_config in configs:
             try:
                 # Map specific built-in types if they exist in DB as 'webhook' but are actually internal
                 # This handles legacy data where 'call_end' might be stored as a 'webhook' type

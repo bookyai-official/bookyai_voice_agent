@@ -30,25 +30,25 @@ def is_acknowledgment(text):
 
 def ticket_receipts(message):
     for receipt in getattr(message, 'tool_calls', None) or []:
-        if not isinstance(receipt, dict) or receipt.get('name') != 'create_ticket':
+        if not isinstance(receipt, dict) or receipt.get('name') not in ('create_ticket', 'prepare_booking_quote', 'bookAppointment'):
             continue
         result = receipt.get('result')
-        if isinstance(result, dict) and result.get('status') == 'success' and (result.get('ticket') or {}).get('id'):
+        if isinstance(result, dict) and result.get('status') == 'success' and ((result.get('ticket') or {}).get('id') or result.get('confirmation_token') or result.get('booking_id')):
             yield receipt
 
 
 def last_reply_confirmed_ticket(history):
     for message in reversed(history or []):
         if message.role == 'assistant':
-            return bool(list(ticket_receipts(message))) or bool(re.search(
-                r'(?i)ticket\s*[#*:\s]*(?:[0-9]{4,})', message.content or ''))
+            return any(receipt['name'] in ('create_ticket', 'bookAppointment') for receipt in ticket_receipts(message)) or bool(re.search(
+                r'(?i)(?:ticket|booking reference)\s*[#*:\s]*(?:[0-9]{4,})', message.content or ''))
     return False
 
 
 def conversation_context(chat_id, history, user_message, message_id=None):
     key = f'chat-ticket:{chat_id}'
     for message in reversed(history or []):
-        receipts = list(ticket_receipts(message))
+        receipts = [receipt for receipt in ticket_receipts(message) if receipt['name'] == 'create_ticket']
         if receipts:
             key = receipts[-1]['result'].get('request_key') or key
             break
@@ -62,7 +62,7 @@ def collect_ticket_receipts(messages):
     receipts = []
     for message in messages:
         for call in getattr(message, 'tool_calls', None) or []:
-            if isinstance(call, dict) and call.get('name') == 'create_ticket':
+            if isinstance(call, dict) and call.get('name') in ('create_ticket', 'prepare_booking_quote', 'bookAppointment'):
                 calls[call['id']] = call
         call = calls.get(getattr(message, 'tool_call_id', None))
         if not call:
@@ -71,7 +71,7 @@ def collect_ticket_receipts(messages):
             result = json.loads(message.content)
         except (ValueError, TypeError):
             continue
-        if isinstance(result, dict) and result.get('status') == 'success' and (result.get('ticket') or {}).get('id'):
+        if isinstance(result, dict) and result.get('status') == 'success' and ((result.get('ticket') or {}).get('id') or result.get('confirmation_token') or result.get('booking_id')):
             receipts.append({'id': call['id'], 'name': call['name'],
                              'args': call['args'], 'result': result})
     return receipts

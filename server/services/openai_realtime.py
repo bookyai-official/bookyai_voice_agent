@@ -183,7 +183,12 @@ class OpenAIRealtimeClient:
                         try:
                             # Parse arguments and invoke tool (unified logic)
                             args = json.loads(arguments_json)
-                            result_str = await tool.ainvoke(args)
+                            from agents.booking import BOOKING_CONTEXT, realtime_booking_state
+                            token = BOOKING_CONTEXT.set(realtime_booking_state(self.agent, self.transcript_log))
+                            try:
+                                result_str = await tool.ainvoke(args)
+                            finally:
+                                BOOKING_CONTEXT.reset(token)
                         except Exception as e:
                             logger.error('Realtime tool execution failed; details withheld.')
                             result_str = json.dumps({"error": f"Tool execution failed: {str(e)}"})

@@ -8,6 +8,7 @@ from services.chat_service import save_message
 from services.lifetime_runtime import LifetimeRuntime, RuntimeDenied
 from uuid import uuid4
 from agents.support import SUPPORT_CONTEXT, conversation_context
+from agents.booking import BOOKING_CONTEXT, booking_context, valid_client_timezone
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +33,7 @@ async def get_chat_response(
     persist_assistant_message: bool = True,
     current_message_id: int | None = None,
     billing_context: dict | None = None,
+    client_timezone: str | None = None,
 ) -> str:
     """
     Unified bridge service to get a response from a LangChain Agent.
@@ -47,16 +49,17 @@ async def get_chat_response(
     Returns:
         The agent's text response.
     """
+    client_timezone = valid_client_timezone(client_timezone)
     # 1. Create Agent via Factory
     logger.debug('Creating agent id=%s channel=%s', agent_id, channel)
     if channel == "voice":
         agent = await AgentFactory.create_voice_agent(
-            agent_id=agent_id
+            agent_id=agent_id, client_timezone=client_timezone
         )
     else:
         # Default to SMS/Text Agent
         agent = await AgentFactory.create_sms_agent(
-            agent_id=agent_id
+            agent_id=agent_id, client_timezone=client_timezone
         )
     
     policy = await LifetimeRuntime.context(agent.business_id, purpose='text', feature=feature) if agent.runtime_policy else None
@@ -71,7 +74,7 @@ async def get_chat_response(
         # consumed the last included unit after the initial context lookup.
         bound_policy = {**policy, **reserved}
         factory = AgentFactory.create_voice_agent if channel == 'voice' else AgentFactory.create_sms_agent
-        agent = await factory(agent_id=agent_id, runtime_policy=bound_policy)
+        agent = await factory(agent_id=agent_id, runtime_policy=bound_policy, client_timezone=client_timezone)
         # Charge before execution. Ambiguous failures must not create free unlimited provider retries.
         await LifetimeRuntime.settle(agent.business_id, operation, 1)
 
@@ -92,11 +95,13 @@ async def get_chat_response(
         message_id = saved_user.id
     
     # 5. Execute Agent (LangChain) with DB History
+    booking_token = BOOKING_CONTEXT.set(booking_context(history, user_message))
     token = SUPPORT_CONTEXT.set(conversation_context(chat_id, history, user_message, message_id))
     try:
         response = await agent.ask(user_message, thread_id, additional_context, history=history)
     finally:
         SUPPORT_CONTEXT.reset(token)
+        BOOKING_CONTEXT.reset(booking_token)
     
     # 6. Save assistant response to DB
     if persist_assistant_message:

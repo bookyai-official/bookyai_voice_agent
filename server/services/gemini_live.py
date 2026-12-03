@@ -305,7 +305,12 @@ class GeminiLiveClient:
                     result = {'error': 'The requested tool is unavailable.'}
                 else:
                     try:
-                        value = await asyncio.wait_for(tool.ainvoke(call.args or {}), timeout=30)
+                        from agents.booking import BOOKING_CONTEXT, realtime_booking_state
+                        token = BOOKING_CONTEXT.set(realtime_booking_state(self.agent, self._transcript))
+                        try:
+                            value = await asyncio.wait_for(tool.ainvoke(call.args or {}), timeout=30)
+                        finally:
+                            BOOKING_CONTEXT.reset(token)
                         if isinstance(value, str):
                             with suppress(ValueError):
                                 value = json.loads(value)

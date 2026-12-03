@@ -29,13 +29,13 @@ class VoiceAgent(BaseAgent):
         Injects the Voice context and any other runtime instructions.
         """
         # This mirrors the logic in BaseAgent.run but returns the prompt instead of executing
-        import datetime
-        now = datetime.datetime.now().strftime("%A, %B %d, %Y, %I:%M %p")
+        from agents.booking import clock_context
+        now = clock_context(self.client_timezone)
         
         # We manually fill the template here for the Realtime API session initialization
         from agents.prompts import SYSTEM_PROMPT_TEMPLATE
         return SYSTEM_PROMPT_TEMPLATE.format(
             base_prompt=self.base_prompt_text,
-            current_time=now,
-            additional_context="" # Could be extended later
+            current_time=now.splitlines()[1].removeprefix('UTC now: '),
+            additional_context=now
         )

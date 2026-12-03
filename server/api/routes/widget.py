@@ -25,6 +25,7 @@ router = APIRouter(prefix="/widget", tags=["Widget"])
 class WidgetMessageRequest(BaseModel):
     message: str
     session_key: str
+    client_timezone: str | None = None
 
 class WidgetMessageResponse(BaseModel):
     content: str
@@ -42,6 +43,11 @@ async def widget_chat(agent_id: int, payload: WidgetMessageRequest):
     if not payload.session_key.strip():
         raise HTTPException(status_code=400, detail="session_key is required")
 
+    from agents.booking import valid_client_timezone
+    try:
+        valid_client_timezone(payload.client_timezone)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     # ── 1. Fetch Agent ────────────────────────────────────────────────────
     async with AsyncSessionLocal() as session:
         result = await session.execute(
@@ -116,7 +122,7 @@ async def widget_chat(agent_id: int, payload: WidgetMessageRequest):
             agent_id=agent.id,
             chat_id=chat.id,
             user_message=payload.message.strip(),
-            channel="text"
+            channel="text", client_timezone=payload.client_timezone
         )
     except Exception as e:
         logger.error("[WIDGET] LangChain error: %s", e)

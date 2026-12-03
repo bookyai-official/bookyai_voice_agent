@@ -11,6 +11,8 @@ from models.system import SystemSetting
 from agents.sms_agent import SMSAgent
 from agents.voice_agent import VoiceAgent
 from agents.tools import get_tools
+from services.agent_context import live_agent_context
+from types import SimpleNamespace
 from rag.retriever import KnowledgeRetriever
 from services.lifetime_runtime import LifetimeRuntime
 from services.ai_credentials import AICredentialError, model_credentials, model_provider
@@ -32,6 +34,7 @@ class AgentFactory:
         twilio_client: Optional[Any] = None,
         call_sid: Optional[str] = None,
         runtime_policy: Optional[dict] = None,
+        client_timezone: Optional[str] = None,
     ) -> SMSAgent:
         """
         Loads agent configuration from DB and returns a configured SMSAgent.
@@ -58,12 +61,15 @@ class AgentFactory:
             credentials = model_credentials(text_model, sys_settings, policy)
 
             # 3. Get Tools
-            tools = get_tools(agent_config, twilio_client, call_sid)
+            prompt, configs = await live_agent_context(agent_config)
+            tool_agent = SimpleNamespace(id=agent_config.id, business_id=agent_config.business_id, tools=configs)
+            tools = get_tools(tool_agent, twilio_client, call_sid, client_timezone=client_timezone)
 
             # 4. Instantiate SMSAgent with RAG retriever
             instance = SMSAgent(
                 model_name=text_model,
-                system_prompt=agent_config.get_compiled_prompt(),
+                system_prompt=prompt,
+                client_timezone=client_timezone,
                 tools=tools,
                 temperature=agent_config.temperature or 0.7,
                 business_id=agent_config.business_id,
@@ -128,8 +134,9 @@ class AgentFactory:
             credentials = model_credentials(realtime_model, sys_settings, policy)
 
             # 3. Get Tools
-            tools = get_tools(agent_config, twilio_client, call_sid, client_timezone=client_timezone)
-            prompt = agent_config.get_compiled_prompt()
+            prompt, configs = await live_agent_context(agent_config)
+            tool_agent = SimpleNamespace(id=agent_config.id, business_id=agent_config.business_id, tools=configs)
+            tools = get_tools(tool_agent, twilio_client, call_sid, client_timezone=client_timezone)
             if client_timezone:
                 prompt += (f"\nClient timezone from browser metadata: {client_timezone}. "
                            "Interpret requested times in this timezone automatically and state it when confirming; "
@@ -139,6 +146,7 @@ class AgentFactory:
             instance = VoiceAgent(
                 model_name=realtime_model,
                 system_prompt=prompt,
+                client_timezone=client_timezone,
                 tools=tools,
                 temperature=agent_config.temperature or 0.8,
                 voice=resolve_realtime_voice(realtime_model, agent_config.voice),

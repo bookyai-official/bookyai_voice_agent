@@ -66,6 +66,11 @@ class BaseAgent:
         self.business_id = business_id
         self._retriever = retriever
         self.last_tool_exchanges = []
+        from agents.booking import BOOKING_RULES, valid_client_timezone
+        self.client_timezone = valid_client_timezone(kwargs.pop('client_timezone', None))
+        self.booking_state = {}
+        if '### Booking rules (override older booking scripts)' not in system_prompt:
+            system_prompt += '\n\n' + BOOKING_RULES
         from agents.support import SUPPORT_RULES
         if '### Support ticket continuity' not in system_prompt:
             system_prompt += '\n\n' + SUPPORT_RULES
@@ -183,7 +188,9 @@ class BaseAgent:
         try:
             # Prepare input: System prompt is already in the agent, 
             # we just pass history + current message.
-            input_data = {"messages": lc_history + [("user", full_input)]}
+            from langchain_core.messages import SystemMessage
+            from agents.booking import clock_context
+            input_data = {"messages": lc_history + [SystemMessage(content=clock_context(self.client_timezone)), ("user", full_input)]}
             
             config = {
                 "configurable": {"thread_id": thread_id},
@@ -195,6 +202,11 @@ class BaseAgent:
             self.last_tool_exchanges = collect_ticket_receipts(
                 result.get('messages', [])[len(input_data['messages']):])
             
+            quotes = [receipt['result'] for receipt in self.last_tool_exchanges if receipt['name'] == 'prepare_booking_quote']
+            if quotes:
+                # The customer sees the server's actual options/price, even if the
+                # model attempted to paraphrase or omit a charge.
+                return quotes[-1]['confirmation_text']
             # Extract text from the last message. Model content may be a list
             # of blocks; downstream channels and message storage expect a string.
             if "messages" in result and len(result["messages"]) > 0:

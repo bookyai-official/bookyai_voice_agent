@@ -57,6 +57,11 @@ async def agent_chat_test(
     if not messages:
         raise HTTPException(status_code=400, detail="No messages provided")
 
+    from agents.booking import valid_client_timezone
+    try:
+        valid_client_timezone(payload.get('client_timezone'))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     # ── 3. Get or Create Chat Session ─────────────────────────────────────
     # We use a stable session_key for testing this agent to persist history
     session_key = payload.get("session_key", f"test_widget_{agent_id}")
@@ -73,7 +78,7 @@ async def agent_chat_test(
         response_text = await get_chat_response(
             agent_id=agent_id,
             chat_id=chat.id,
-            user_message=current_input
+            user_message=current_input, client_timezone=payload.get('client_timezone')
         )
         
         # ── 5. Update Usage ─────────────────────────────────────────────────
